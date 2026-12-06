@@ -1,0 +1,4 @@
+pandas>=2.0
+matplotlib>=3.7
+pyarrow>=14.0
+pyspark>=4.3

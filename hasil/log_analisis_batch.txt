@@ -1,0 +1,77 @@
+root
+ |-- Invoice: string (nullable = true)
+ |-- StockCode: string (nullable = true)
+ |-- Description: string (nullable = true)
+ |-- Quantity: integer (nullable = true)
+ |-- InvoiceDate: timestamp (nullable = true)
+ |-- Price: double (nullable = true)
+ |-- CustomerID: double (nullable = true)
+ |-- Country: string (nullable = true)
+
+Baris mentah: 1067371
+Baris setelah hapus kosong dan duplikat: 1033036
+Baris tanpa CustomerID: 235151
+Baris penjualan valid: 1003214
++--------------+----------------+----------------+
+|Country       |total_pendapatan|jumlah_transaksi|
++--------------+----------------+----------------+
+|United Kingdom|1.67998499E7    |36184           |
+|EIRE          |623414.16       |581             |
+|Netherlands   |549773.41       |216             |
+|Germany       |383289.0        |753             |
+|France        |311090.29       |598             |
+|Australia     |167800.01       |89              |
+|Spain         |97766.75        |144             |
+|Switzerland   |94024.59        |85              |
+|Sweden        |86319.14        |99              |
+|Denmark       |67422.69        |42              |
++--------------+----------------+----------------+
+only showing top 10 rows
+
++-------+----------------+----------------+
+|bulan  |total_pendapatan|jumlah_transaksi|
++-------+----------------+----------------+
+|2009-12|797738.02       |1666            |
+|2010-01|612271.2        |1049            |
+|2010-02|537893.54       |1189            |
+|2010-03|761665.62       |1647            |
+|2010-04|646233.18       |1435            |
+|2010-05|643474.28       |1484            |
+|2010-06|696439.47       |1612            |
+|2010-07|632983.51       |1507            |
+|2010-08|674036.87       |1402            |
+|2010-09|869224.44       |1789            |
+|2010-10|1094357.68      |2244            |
+|2010-11|1429553.47      |2719            |
+|2010-12|775572.23       |1550            |
+|2011-01|670361.99       |1081            |
+|2011-02|507783.42       |1093            |
+|2011-03|689708.49       |1440            |
+|2011-04|515354.78       |1235            |
+|2011-05|739914.35       |1668            |
+|2011-06|737558.98       |1525            |
+|2011-07|688144.79       |1452            |
+|2011-08|724196.76       |1339            |
+|2011-09|1028313.8       |1818            |
+|2011-10|1103310.96      |2005            |
+|2011-11|1452112.69      |2751            |
+|2011-12|614487.63       |816             |
++-------+----------------+----------------+
+
+Invoice total: 53628 | dibatalkan: 8292 | persen: 15.46
++---------+-----------------------------------+--------------+
+|StockCode|Description                        |qty_dibatalkan|
++---------+-----------------------------------+--------------+
+|23843    |PAPER CRAFT , LITTLE BIRDIE        |80995         |
+|23166    |MEDIUM CERAMIC TOP STORAGE JAR     |74494         |
+|84347    |ROTATING SILVER ANGELS T-LIGHT HLDR|9381          |
+|21088    |SET/6 FRUIT SALAD PAPER CUPS       |7140          |
+|21096    |SET/6 FRUIT SALAD  PAPER PLATES    |7008          |
+|16047    |POP ART PEN CASE & PENS            |5184          |
+|85110    |BLACK SILVER FLOWER T-LIGHT HOLDER |5040          |
+|37340    |MULTICOLOUR SPRING FLOWER MUG      |4996          |
+|16046    |TEATIME PEN CASE & PENS            |4632          |
+|85160A   |WHITE BIRD GARDEN DESIGN MUG       |4320          |
++---------+-----------------------------------+--------------+
+only showing top 10 rows
+
