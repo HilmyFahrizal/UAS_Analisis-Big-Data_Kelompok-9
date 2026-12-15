@@ -6,11 +6,9 @@ UAS Analisis Big Data | Kelas 2023D | Kelompok 9
 
 | Nama | NIM | Tugas |
 |---|---|---|
-| Muh. Hilmy Fahrizal | 23031554125 | infrastruktur Docker dan Hadoop, Repository, Cara Menjalankan, Laporan |
-| Nando Septian Prisandy | 23031554057 | pencarian dataset, analisis Spark, Visualisasi, Laporan |
-| Fadhil Muhamad | 23031554090 | Map Reduce, RFM, laporan, slide presentasi |
-
-> Catatan untuk penyusun: cari teks `[ISI` di berkas ini dan lengkapi sebelum dikumpulkan.
+| Muh. Hilmy Fahrizal | 23031554125 | Infrastruktur Docker, Hadoop (HDFS/YARN), & Spark (`Dockerfile`); otomasi pipeline (`run_pipeline.sh`); manajemen repositori & `README.md`; diagram arsitektur; penyusunan laporan; slide presentasi |
+| Nando Septian Prisandy | 23031554057 | Pencarian & ingest dataset ke HDFS; pembersihan data & analisis Spark (DataFrame/SQL); visualisasi grafik; konfigurasi Kafka & persiapan event streaming; penyusunan laporan; slide presentasi |
+| Fadhil Muhamad | 23031554090 | Job MapReduce (Hadoop Streaming); segmentasi pelanggan RFM (Spark MLlib); Spark Structured Streaming; skema & verifikasi Cassandra; uji reproduksi; penyusunan laporan; slide presentasi |
 
 ## Daftar isi
 
@@ -196,7 +194,7 @@ wajib dengan `bash run_pipeline.sh --tanpa-streaming`.
 | Sumber asli | UCI Machine Learning Repository: https://archive.ics.uci.edu/dataset/502/online+retail+ii |
 | Salinan yang dipakai | Hugging Face: https://huggingface.co/datasets/attik/Online-Retail-II-UCI |
 | Lisensi | Creative Commons Attribution 4.0 International (CC BY 4.0), sesuai halaman dataset di UCI |
-| Tanggal unduh | [ISI tanggal] |
+| Tanggal unduh | 5 Desember 2026 |
 | Ukuran | 1.067.371 baris, 8 kolom, sekitar 90 MB (CSV) |
 | Periode transaksi | Desember 2009 s.d. Desember 2011 (25 bulan menurut hasil analisis bulanan); penjualan valid pertama tercatat 1 Desember 2009 pukul 07:45 |
 | Isi | Transaksi nyata sebuah toko ritel online (tanpa penggandaan data) |
@@ -692,15 +690,17 @@ berdampak besar sehingga layak diberi program retensi khusus.
 |---|---|
 | Event dikirim ke Kafka (jumlah offset 3 partisi) | 200.000 |
 | Total event tersimpan di Cassandra (`SUM(jumlah)`) | 200.000 (sama, tidak ada event hilang) |
-| Jumlah baris (jendela menit-negara) di Cassandra | [ISI dari hasil/verifikasi_streaming.txt setelah run] |
+| Jumlah baris (jendela menit-negara) di Cassandra | 7.700 |
 | Cakupan event | 1 Desember 2009 s.d. 25 Mei 2010, 30 negara |
 | Total nilai event (GBP) | 3.884.719,22 (Cassandra: 3,8847 juta, 5 digit signifikan) |
 
 Contoh hasil kueri satu partisi ada di `hasil/contoh_kueri_cassandra.txt`.
 
 **Temuan.** Seluruh 200.000 event mengalir dari Kafka melalui Spark Structured Streaming ke Cassandra dan
-terkonsolidasi menjadi [ISI jumlah baris] ringkasan menit-negara tanpa ada yang hilang. [ISI observasi dari
-contoh kueri di hasil/contoh_kueri_cassandra.txt]. Waktu pada Cassandra tampil dalam UTC karena timestamp data
+terkonsolidasi menjadi 7.700 ringkasan menit-negara tanpa ada yang hilang. Pada 10 baris contoh kueri
+United Kingdom (`hasil/contoh_kueri_cassandra.txt`, 25 Mei 2010 pukul 08:44–10:25 UTC), menit dengan jumlah
+event terbanyak terjadi pada pukul 09:03 (76 event, total £562,28), sedangkan nilai transaksi tertinggi
+terjadi pada pukul 09:51 (£642,93 dari 38 event). Waktu pada Cassandra tampil dalam UTC karena timestamp data
 tidak membawa zona waktu.
 
 **Interpretasi.** Tabel yang dipartisi per negara membuat kueri "riwayat per menit suatu negara" hanya membaca satu

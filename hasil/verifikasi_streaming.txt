@@ -1,7 +1,7 @@
-Verifikasi jalur streaming (2026-12-14 14:33:23)
+Verifikasi jalur streaming (2026-12-15 09:33:07)
 Event dikirim ke Kafka           : 200000
 Total offset di topic Kafka      : 200000
 Total event di Cassandra (SUM)   : 200000
-Jumlah baris (jendela) Cassandra : 1816
+Jumlah baris (jendela) Cassandra : 7700
 Total nilai event (GBP)          : 3884719.22
 Total nilai di Cassandra (SUM)   : 3.8847e+06  (cqlsh menampilkan 5 digit signifikan)
