@@ -52,7 +52,7 @@ disimpan di Apache Cassandra.
 **Jalur lanjutan (streaming)**
 
 - Apache Kafka (mode KRaft, tanpa ZooKeeper) sebagai antrean event; minimal 100.000 event JSON Lines.
-- Spark Structured Streaming dengan agregasi berbasis jendela waktu (1 jam per negara) dan watermark.
+- Spark Structured Streaming dengan agregasi berbasis jendela waktu (1 menit per negara) dan watermark.
 - Apache Cassandra sebagai penyimpanan hasil, dengan tabel yang dirancang sesuai pola kueri.
 
 Seluruh pipeline dapat dijalankan ulang dengan satu skrip (`run_pipeline.sh`).
@@ -65,7 +65,7 @@ Seluruh pipeline dapat dijalankan ulang dengan satu skrip (`run_pipeline.sh`).
 | Q2 | Bagaimana tren pendapatan bulanan dan kapan puncak musimannya? | **Spark SQL** |
 | Q3 | Berapa persen transaksi yang dibatalkan, dan produk mana yang paling sering dibatalkan? | Spark DataFrame |
 | Q4 | Bagaimana segmen pelanggan berdasarkan Recency, Frequency, dan Monetary (RFM)? | Spark MLlib (KMeans) |
-| Q5 | Bagaimana pendapatan per jam di tiap negara pada aliran transaksi, dan dapatkah hasilnya dikueri cepat? | Kafka + Spark Structured Streaming + Cassandra |
+| Q5 | Bagaimana pendapatan per menit di tiap negara pada aliran transaksi, dan dapatkah hasilnya dikueri cepat? | Kafka + Spark Structured Streaming + Cassandra |
 
 ## 3. Arsitektur
 
@@ -87,7 +87,7 @@ Seluruh pipeline dapat dijalankan ulang dengan satu skrip (`run_pipeline.sh`).
  +-----------+  JSON Lines  +---------+      +---------------------+      +-----------+
  | Event     |------------->| Kafka   |----->| Spark Structured    |----->| Cassandra |
  | (replay)  |  producer    | topic   |      | Streaming: jendela  |      | ringkasan |
- +-----------+              | 3 part. |      | 1 jam per negara    |      | _per_jam  |
+ +-----------+              | 3 part. |      | 1 menit per negara  |      | _per_menit|
                             +---------+      +----------|----------+      +-----------+
                                                         | checkpoint
                                                         v
@@ -195,7 +195,7 @@ wajib dengan `bash run_pipeline.sh --tanpa-streaming`.
 | Nama | Online Retail II |
 | Sumber asli | UCI Machine Learning Repository: https://archive.ics.uci.edu/dataset/502/online+retail+ii |
 | Salinan yang dipakai | Hugging Face: https://huggingface.co/datasets/attik/Online-Retail-II-UCI |
-| Lisensi | [ISI lisensi, salin dari halaman sumber asli UCI] |
+| Lisensi | Creative Commons Attribution 4.0 International (CC BY 4.0), sesuai halaman dataset di UCI |
 | Tanggal unduh | [ISI tanggal] |
 | Ukuran | 1.067.371 baris, 8 kolom, sekitar 90 MB (CSV) |
 | Periode transaksi | Desember 2009 s.d. Desember 2011 (25 bulan menurut hasil analisis bulanan); penjualan valid pertama tercatat 1 Desember 2009 pukul 07:45 |
@@ -234,7 +234,7 @@ Jalur streaming memakai transaksi penjualan valid (aturan sama dengan pembersiha
 waktu, lalu diputar ulang ke Kafka. Satu event adalah satu objek JSON per baris (JSON Lines):
 
 ```json
-{"id_transaksi": "489434-1", "waktu": "2009-12-01T07:45:00", "kategori": "United Kingdom", "stockcode": "85048", "kuantitas": 12, "nilai": 81.0}
+{"id_transaksi": "489434-1", "waktu": "2009-12-01T07:45:00", "kategori": "United Kingdom", "nilai": 81.0}
 ```
 
 | Field | Tipe | Keterangan |
@@ -242,13 +242,12 @@ waktu, lalu diputar ulang ke Kafka. Satu event adalah satu objek JSON per baris 
 | `id_transaksi` | string | Nomor faktur + nomor urut (unik) |
 | `waktu` | timestamp | `InvoiceDate` (setiap event memiliki timestamp) |
 | `kategori` | string | Negara pelanggan (kunci agregasi) |
-| `stockcode` | string | Kode produk |
-| `kuantitas` | integer | Jumlah unit |
 | `nilai` | double | `Quantity × Price` (GBP) |
 
 Secara bawaan 200.000 event pertama dikirim (syarat UAS: minimal 100.000). Pada eksekusi kami, event mencakup
 1 Desember 2009 s.d. 25 Mei 2010, 30 negara, dengan total nilai £3.884.719,22. **Catatan:** timestamp event adalah
-waktu transaksi historis; yang bersifat real-time hanya cara pengirimannya (replay bertahap).
+waktu transaksi historis, bukan waktu pengiriman. Event dikirim ke Kafka bertahap (beberapa bagian dengan jeda)
+ke job streaming yang sedang berjalan, seperti contoh pada panduan UAS.
 
 ## 8. Cara menjalankan
 
@@ -275,6 +274,7 @@ Opsi skrip:
 | `bash run_pipeline.sh --tanpa-streaming` | Hanya jalur batch (wajib) |
 | `bash run_pipeline.sh --hanya-streaming` | Hanya Kafka + Spark Streaming + Cassandra |
 | `bash run_pipeline.sh --event=100000` | Mengatur jumlah event streaming (minimal 100000; 0 = semua) |
+| `bash run_pipeline.sh --bagian=20 --jeda=3` | Event dikirim ke Kafka dalam 20 bagian dengan jeda 3 detik (bawaan) |
 
 Skrip menjalankan klaster, menunggu layanan siap, memasukkan data ke HDFS, menjalankan MapReduce dan Spark,
 menyimpan hasil ke `hasil/`, menjalankan jalur streaming, **memverifikasi bahwa jumlah event di Cassandra sama
@@ -394,10 +394,10 @@ docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --describe --topic tran
 
 ```bash
 docker compose exec -T cassandra cqlsh < cassandra/skema.cql
-docker compose exec cassandra cqlsh -e "DESCRIBE TABLE uas.ringkasan_per_jam;"
+docker compose exec cassandra cqlsh -e "DESCRIBE TABLE uas.ringkasan_per_menit;"
 ```
 
-**13a. Mode demo real-time (dua terminal)**
+**13. Jalankan job streaming dan kirim event bertahap (dua terminal)**
 
 Terminal 1: jalankan job streaming (terus berjalan sampai dihentikan dengan Ctrl+C):
 
@@ -409,7 +409,8 @@ docker compose exec spark-master /opt/spark/bin/spark-submit \
   /opt/jobs/streaming.py
 ```
 
-Biarkan sampai muncul `[batch 0] ...`. Terminal 2: pecah event menjadi 20 bagian lalu kirim bertahap:
+Biarkan job berjalan (aplikasi `UAS-Streaming` berstatus RUNNING di `http://localhost:8080`). Baris
+`[batch N] ...` muncul seiring event masuk. Terminal 2: pecah event menjadi 20 bagian lalu kirim bertahap:
 
 ```bash
 export MSYS_NO_PATHCONV=1
@@ -426,22 +427,9 @@ done
 
 Di Terminal 1 muncul baris `[batch N] jendela diperbarui dan disimpan ke Cassandra: ...` selama pengiriman.
 UI job dapat dibuka di `http://localhost:4040` (tab Structured Streaming). Kirim bagian secara berurutan, jangan
-paralel, agar event tidak dibuang watermark.
-
-**13b. Mode sekali jalan (otomatis, dipakai `run_pipeline.sh`)**
-
-Kirim semua event, lalu jalankan job dengan `--sekali` agar berhenti sendiri setelah semua event diproses:
-
-```bash
-docker compose exec -T kafka /opt/kafka/bin/kafka-console-producer.sh \
-  --bootstrap-server kafka:9092 --topic transaksi < data/event/transaksi.jsonl
-
-docker compose exec spark-master /opt/spark/bin/spark-submit \
-  --master spark://spark-master:7077 --total-executor-cores 1 --executor-memory 1g \
-  --conf spark.jars.ivy=/tmp/.ivy2 \
-  --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.9,com.datastax.spark:spark-cassandra-connector_2.12:3.5.1 \
-  /opt/jobs/streaming.py --sekali
-```
+paralel. Setelah semua bagian terkirim dan `SUM(jumlah)` di Cassandra sama dengan jumlah event, hentikan job dengan
+Ctrl+C. `run_pipeline.sh` mengotomatiskan seluruh langkah ini (job di latar belakang, pengiriman bertahap,
+menunggu hasil, lalu menghentikan job).
 
 **14. Verifikasi**
 
@@ -450,12 +438,12 @@ docker compose exec spark-master /opt/spark/bin/spark-submit \
 docker compose exec kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server kafka:9092 --topic transaksi
 
 # total event dan total nilai di Cassandra
-docker compose exec cassandra cqlsh -e "SELECT SUM(jumlah) AS total_event, SUM(total) AS total_nilai FROM uas.ringkasan_per_jam;"
+docker compose exec cassandra cqlsh -e "SELECT SUM(jumlah) AS total_event, SUM(total) AS total_nilai FROM uas.ringkasan_per_menit;"
 
 # contoh isi tabel dan kueri sesuai pola tabel
-docker compose exec cassandra cqlsh -e "SELECT * FROM uas.ringkasan_per_jam LIMIT 20;"
-docker compose exec cassandra cqlsh -e "SELECT * FROM uas.ringkasan_per_jam WHERE kategori='United Kingdom' LIMIT 10;"
-docker compose exec cassandra cqlsh -e "SELECT * FROM uas.ringkasan_per_jam WHERE kategori='United Kingdom' AND waktu_mulai >= '2010-01-01' AND waktu_mulai < '2010-01-08';"
+docker compose exec cassandra cqlsh -e "SELECT * FROM uas.ringkasan_per_menit LIMIT 20;"
+docker compose exec cassandra cqlsh -e "SELECT * FROM uas.ringkasan_per_menit WHERE kategori='United Kingdom' LIMIT 10;"
+docker compose exec cassandra cqlsh -e "SELECT * FROM uas.ringkasan_per_menit WHERE kategori='United Kingdom' AND waktu_mulai >= '2010-01-01' AND waktu_mulai < '2010-01-08';"
 ```
 
 Berhasil jika jumlah offset Kafka = jumlah event = `total_event` di Cassandra.
@@ -464,7 +452,7 @@ Berhasil jika jumlah offset Kafka = jumlah event = `total_event` di Cassandra.
 
 ```bash
 docker compose exec namenode hdfs dfs -rm -r -f /user/hadoop/checkpoint/streaming
-docker compose exec cassandra cqlsh -e "TRUNCATE uas.ringkasan_per_jam;"
+docker compose exec cassandra cqlsh -e "TRUNCATE uas.ringkasan_per_menit;"
 docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --delete --topic transaksi
 sleep 5
 docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --topic transaksi --partitions 3 --replication-factor 1
@@ -481,7 +469,7 @@ Checkpoint wajib dihapus setiap topic dibuat ulang, jika tidak Spark error karen
 | Spark Master | http://localhost:8080 | Workers = 1 (ALIVE); aplikasi `UAS-Online-Retail`, `UAS-RFM-KMeans`, dan `UAS-Streaming` di Completed Applications |
 | Spark Worker | http://localhost:8081 | Detail executor |
 | UI job Spark | http://localhost:4040 | Hanya saat job berjalan; tab Structured Streaming (laju input dan durasi batch) |
-| Cassandra (cqlsh) | `docker compose exec cassandra cqlsh` (port 9042) | Kueri tabel `uas.ringkasan_per_jam` |
+| Cassandra (cqlsh) | `docker compose exec cassandra cqlsh` (port 9042) | Kueri tabel `uas.ringkasan_per_menit` |
 
 Job Spark berjalan di Spark standalone, sehingga **tidak tampil di YARN (8088)**. Yang tampil di 8088 hanya
 job MapReduce.
@@ -493,7 +481,10 @@ job MapReduce.
 Menghitung **total pendapatan per negara** dengan Hadoop Streaming. Mapper membaca CSV (modul `csv`),
 membuang baris tidak valid (pembatalan, `Quantity` atau `Price` ≤ 0, `StockCode` non-produk), lalu
 mengeluarkan pasangan `negara <tab> Quantity×Price`. Reducer menjumlahkan nilai per negara. Aturan filter
-sengaja sama dengan pembersihan Spark agar kedua hasil dapat dibandingkan. Karena image Hadoop tidak menyediakan
+penjualan valid sama dengan Spark agar kedua hasil dapat dibandingkan, **kecuali** bahwa mapper tidak membuang baris
+kosong dan duplikat (padahal Spark memakai `dropna` dan `dropDuplicates()`). Karena itu total MapReduce sedikit lebih
+besar daripada Spark pada setiap negara (mis. United Kingdom 17.232.715,69 vs 16.799.849,90; selisih 2,58%),
+sedangkan urutan lima negara teratas sama. Karena image Hadoop tidak menyediakan
 `python3`, kedua skrip dijalankan lewat pembungkus `jobs/run_py.sh` yang memilih `python3` atau `python`; keduanya
 ditulis agar kompatibel dengan Python 2 dan 3.
 
@@ -544,18 +535,18 @@ Keluaran: `output/rfm_pelanggan` (per pelanggan) dan `output/rfm_profil` (+ `_cs
 | Sumber event | Penjualan valid, diurutkan menurut `InvoiceDate`, 200.000 event pertama | Aturan sama dengan pembersihan batch; urutan waktu menjaga watermark tidak membuang event |
 | Kafka | Topic `transaksi`, 3 partisi, replication factor 1, mode KRaft | Mengikuti panduan; satu broker cukup untuk skala laptop |
 | Baca aliran | `startingOffsets=earliest`, pesan JSON diurai dengan skema eksplisit | Seluruh event diproses dari awal |
-| Agregasi | Jendela **1 jam** per negara: jumlah event dan total nilai | Pola analisis yang bermakna untuk data ritel |
-| Watermark | 2 jam pada kolom `waktu` | Membatasi ukuran state dan menangani event terlambat |
+| Agregasi | Jendela **1 menit** per negara: jumlah event dan total nilai | Mengikuti contoh panduan UAS |
+| Watermark | 60 hari pada kolom `waktu` | Event adalah data historis dari 3 partisi sehingga urutan antarpartisi tidak terjamin; watermark longgar mencegah event dibuang. Panduan memakai 2 menit untuk aliran nyata |
 | Mode keluaran | `update` dengan `foreachBatch` | Hanya jendela yang berubah ditulis; Cassandra menimpa (upsert) baris berkunci sama |
 | Checkpoint | `hdfs://namenode:8020/user/hadoop/checkpoint/streaming` | Pemulihan status dan offset |
-| Mode job | Terus berjalan (demo) atau `--sekali` (`availableNow`, berhenti setelah semua data diproses) | `--sekali` membuat pipeline otomatis selesai dan dapat diverifikasi |
+| Mode job | Terus berjalan (`awaitTermination`), trigger 5 detik; event dikirim bertahap | Mengikuti panduan; `run_pipeline.sh` menghentikan job setelah semua event tercatat di Cassandra |
 
 **Desain tabel Cassandra** (`cassandra/skema.cql`):
 
 ```sql
-CREATE TABLE IF NOT EXISTS uas.ringkasan_per_jam (
+CREATE TABLE IF NOT EXISTS uas.ringkasan_per_menit (
   kategori    text,        -- negara
-  waktu_mulai timestamp,   -- awal jendela 1 jam
+  waktu_mulai timestamp,   -- awal jendela 1 menit
   jumlah      bigint,      -- jumlah event dalam jendela
   total       double,      -- total nilai (GBP) dalam jendela
   PRIMARY KEY ((kategori), waktu_mulai)
@@ -566,8 +557,8 @@ Tabel dirancang dari pola kueri, bukan dari bentuk data:
 
 | Pola kueri | Contoh | Mengapa efisien |
 |---|---|---|
-| Ringkasan per jam suatu negara pada rentang waktu | `WHERE kategori='Germany' AND waktu_mulai >= '2010-01-01' AND waktu_mulai < '2010-02-01'` | Kunci partisi (`kategori`) ditentukan; rentang waktu dibaca berurutan |
-| N jam terbaru suatu negara | `WHERE kategori='Germany' LIMIT 24` | Clustering `DESC` menaruh jam terbaru di depan |
+| Ringkasan per menit suatu negara pada rentang waktu | `WHERE kategori='Germany' AND waktu_mulai >= '2010-01-01' AND waktu_mulai < '2010-02-01'` | Kunci partisi (`kategori`) ditentukan; rentang waktu dibaca berurutan |
+| N menit terbaru suatu negara | `WHERE kategori='Germany' LIMIT 60` | Clustering `DESC` menaruh menit terbaru di depan |
 
 Kueri tanpa `kategori` (misalnya hanya rentang waktu) tidak efisien di Cassandra dan sengaja tidak didukung
 tabel ini.
@@ -599,7 +590,7 @@ event dalam toleransi 0,1% (cqlsh menampilkan 5 digit signifikan). Hasilnya dica
 | Lokasi | Isi |
 |---|---|
 | Topic Kafka `transaksi` | Event transaksi (JSON), 3 partisi |
-| Tabel Cassandra `uas.ringkasan_per_jam` | Ringkasan per jam per negara (Q5) |
+| Tabel Cassandra `uas.ringkasan_per_menit` | Ringkasan per menit per negara (Q5) |
 
 **Di laptop**
 
@@ -651,8 +642,8 @@ terlihat jelas hanya pada September 2011 dibanding September 2010.
 pembeli grosir. Pola ini konsisten dengan pesanan stok menjelang Natal yang terkumpul pada September sampai
 November, lalu menurun pada Desember ketika stok sudah dipesan dan operasional melambat menjelang libur. Data tidak
 memuat penyebabnya, sehingga penjelasan ini adalah tafsiran. Desember 2010 (bulan penuh, sekitar £0,77 juta) sudah
-lebih rendah dari November, sedangkan **Desember 2011 (sekitar £0,61 juta) kemungkinan besar tidak penuh** karena
-data berakhir di awal Desember, sehingga penurunannya tidak boleh dibaca sebagai tren bisnis. Implikasi
+lebih rendah dari November, sedangkan **Desember 2011 (sekitar £0,61 juta) tidak penuh** karena
+data berakhir pada 9 Desember 2011 (menurut halaman dataset di UCI), sehingga penurunannya tidak boleh dibaca sebagai tren bisnis. Implikasi
 operasional: stok, tenaga kerja, dan kapasitas pengiriman perlu disiapkan sebelum September.
 
 **Q3: Pembatalan transaksi**
@@ -663,7 +654,7 @@ operasional: stok, tenaga kerja, dan kapasitas pengiriman perlu disiapkan sebelu
 unit) dan *MEDIUM CERAMIC TOP STORAGE JAR* (sekitar 74.500 unit). Keduanya sekitar 8 kali lipat produk ketiga
 (*ROTATING SILVER ANGELS T-LIGHT HLDR*, sekitar 9.400 unit). Produk lain berada pada kisaran 4.000 sampai 7.000
 unit dan berupa perlengkapan pesta (cangkir dan piring kertas), dekorasi lilin, alat tulis, serta mug. Persentase
-invoice yang dibatalkan: [ISI dari baris `Invoice total ... dibatalkan ... persen` di `hasil/log_analisis_batch.txt`].
+invoice yang dibatalkan: **15,46%** (8.292 dari 53.628 invoice).
 
 **Interpretasi.** Dua produk teratas berada jauh di luar pola produk lain. Kemungkinan besar keduanya berasal dari
 satu atau sedikit transaksi bervolume sangat besar yang kemudian dibatalkan (misalnya salah input jumlah), bukan dari
@@ -701,21 +692,20 @@ berdampak besar sehingga layak diberi program retensi khusus.
 |---|---|
 | Event dikirim ke Kafka (jumlah offset 3 partisi) | 200.000 |
 | Total event tersimpan di Cassandra (`SUM(jumlah)`) | 200.000 (sama, tidak ada event hilang) |
-| Jumlah baris (jendela jam-negara) di Cassandra | 1.816 |
+| Jumlah baris (jendela menit-negara) di Cassandra | [ISI dari hasil/verifikasi_streaming.txt setelah run] |
 | Cakupan event | 1 Desember 2009 s.d. 25 Mei 2010, 30 negara |
 | Total nilai event (GBP) | 3.884.719,22 (Cassandra: 3,8847 juta, 5 digit signifikan) |
 
 Contoh hasil kueri satu partisi ada di `hasil/contoh_kueri_cassandra.txt`.
 
 **Temuan.** Seluruh 200.000 event mengalir dari Kafka melalui Spark Structured Streaming ke Cassandra dan
-terkonsolidasi menjadi 1.816 ringkasan jam-negara tanpa ada yang hilang. Pada contoh kueri United Kingdom, jam
-sekitar tengah hari memuat jumlah transaksi terbanyak (misalnya 24 Mei 2010: 184 event pada pukul 11:00 dan
-318 event pada pukul 12:00). Ini observasi dari contoh yang ditampilkan, belum diuji pada seluruh data. Waktu pada
-Cassandra tampil dalam UTC karena timestamp data tidak membawa zona waktu.
+terkonsolidasi menjadi [ISI jumlah baris] ringkasan menit-negara tanpa ada yang hilang. [ISI observasi dari
+contoh kueri di hasil/contoh_kueri_cassandra.txt]. Waktu pada Cassandra tampil dalam UTC karena timestamp data
+tidak membawa zona waktu.
 
-**Interpretasi.** Tabel yang dipartisi per negara membuat kueri "riwayat per jam suatu negara" hanya membaca satu
+**Interpretasi.** Tabel yang dipartisi per negara membuat kueri "riwayat per menit suatu negara" hanya membaca satu
 partisi yang sudah terurut, sehingga cocok untuk dasbor per negara. Sebaliknya kueri lintas negara (misalnya negara
-tersibuk pada jam tertentu) tidak efisien pada tabel ini; kebutuhan itu perlu tabel tambahan dengan kunci partisi
+tersibuk pada menit tertentu) tidak efisien pada tabel ini; kebutuhan itu perlu tabel tambahan dengan kunci partisi
 berbeda atau dijawab oleh analisis batch. Karena event adalah replay data historis, hasil ini membuktikan
 kemampuan pipeline, bukan perilaku pelanggan saat ini.
 
@@ -766,8 +756,8 @@ Jika berkas atau tabel tidak ada, jalankan ulang `bash run_pipeline.sh`.
 | `Failed to find data source: kafka` atau `NoSuchMethodError` | Versi paket tidak cocok dengan versi Spark | Cek `docker compose exec spark-master /opt/spark/bin/spark-submit --version`, samakan angka di `spark-sql-kafka-0-10_2.12:<versi>` |
 | Spark tidak bisa terhubung ke `kafka:9092` | Listener Kafka salah | Periksa `KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092` dan `docker compose logs kafka --tail 30` |
 | Error offset atau checkpoint setelah topic dibuat ulang | Checkpoint lama tidak cocok dengan topic baru | Hapus checkpoint (lihat "Mengulang jalur streaming dari awal"; skrip melakukannya otomatis) |
-| `SUM(jumlah)` di Cassandra lebih kecil dari jumlah event | Event dibuang watermark karena tidak berurutan | Kirim bagian event secara berurutan dan jangan paralel; jangan mengirim ulang bagian lama |
-| Skrip berhenti dengan pesan `jobs/streaming.py belum mendukung mode --sekali` | Versi `streaming.py` lama | Perbarui `jobs/streaming.py` dari repositori |
+| `SUM(jumlah)` di Cassandra lebih kecil dari jumlah event | Event dibuang watermark karena tidak berurutan | Kirim bagian event secara berurutan dan jangan paralel; jangan mengirim ulang bagian lama; pastikan `WATERMARK` di `streaming.py` tidak diperkecil |
+| Skrip gagal dengan pesan `Job streaming berhenti` | Paket Kafka/Cassandra gagal diunduh, atau resource worker dipakai job lain | Baca `logs/streaming.log`; pastikan internet aktif dan tidak ada job `UAS-Streaming` lain di `http://localhost:8080` |
 
 ## 15. Keputusan desain dan keterbatasan
 
@@ -782,19 +772,22 @@ Jika berkas atau tabel tidak ada, jalankan ulang `bash run_pipeline.sh`.
   analisis pembatalan (Q3).
 - Ukuran dataset (sekitar 1,07 juta baris, 90 MB) hanya sedikit di atas batas minimal; keuntungan
   pemrosesan terdistribusi lebih terlihat pada data yang jauh lebih besar.
-- Bulan terakhir pada data kemungkinan tidak penuh, sehingga penurunan di akhir periode tidak boleh
-  ditafsirkan sebagai tren bisnis.
+- Bulan terakhir pada data tidak penuh (data berakhir 9 Desember 2011), sehingga penurunan di akhir periode tidak
+  boleh ditafsirkan sebagai tren bisnis.
 - `CustomerID` kosong pada sebagian transaksi; baris tersebut tidak ikut segmentasi RFM.
 - Rata-rata per klaster RFM dipengaruhi distribusi yang miring (pelanggan grosir sangat besar).
 - **Streaming berupa replay data historis.** Timestamp event adalah waktu transaksi asli (2009 dan seterusnya),
-  bukan waktu saat dikirim. Yang real-time hanya cara pengirimannya. Jendela dan watermark dihitung terhadap
-  waktu event.
+  bukan waktu saat dikirim. Jendela dan watermark dihitung terhadap waktu event, bukan waktu pemrosesan.
 - Hanya 200.000 event pertama (menurut waktu) yang dikirim secara bawaan, sehingga hasil streaming mencakup
   sebagian awal periode data, bukan seluruhnya.
-- Mode `--sekali` (`availableNow`) dipakai pada pipeline otomatis agar deterministik dan dapat diverifikasi.
-  Mode terus berjalan tersedia untuk demo (bagian 8.2, langkah 13a).
+- Job streaming terus berjalan dan event dikirim bertahap (20 bagian, jeda 3 detik; dapat diubah dengan
+  `--bagian` dan `--jeda`), sesuai panduan. `run_pipeline.sh` menghentikan job setelah `SUM(jumlah)` di Cassandra
+  sama dengan jumlah event.
 - Kafka memakai 3 partisi; urutan antarpartisi tidak dijamin. Karena itu event dikirim berurutan menurut
-  waktu dan watermark diberi toleransi 2 jam.
+  waktu dan watermark dibuat longgar (60 hari). Panduan memakai 2 menit untuk aliran nyata; pada replay data
+  historis nilai sekecil itu berisiko membuang event.
+- Perbedaan kecil dari panduan: klustering `DESC` pada tabel Cassandra, trigger 5 detik, image Kafka dikunci ke
+  3.9.0 (panduan: `latest`), dan `spark.sql.shuffle.partitions=4`.
 
 ## 16. Catatan reprodusibilitas
 

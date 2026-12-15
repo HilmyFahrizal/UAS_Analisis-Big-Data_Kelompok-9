@@ -1,5 +1,6 @@
 """
-Menyiapkan event streaming (JSON Lines) dari dataset Online Retail II.
+Menyiapkan event streaming (JSON Lines, 4 field: id_transaksi, waktu, kategori, nilai)
+dari dataset Online Retail II.
 
 Aturan penyaringan sama dengan pembersihan Spark (analisis_batch.py):
 bukan pembatalan, Quantity > 0, Price > 0, StockCode diawali 5 digit.
@@ -42,7 +43,7 @@ df["Revenue"] = (df["Quantity"] * df["Price"]).round(2)
 df = df.sort_values("InvoiceDate", kind="stable")
 if args.maks > 0:
     df = df.head(args.maks)
-df = df[["Invoice", "StockCode", "Quantity", "InvoiceDate", "Country", "Revenue"]]
+df = df[["Invoice", "InvoiceDate", "Country", "Revenue"]]
 
 os.makedirs(os.path.dirname(args.keluaran), exist_ok=True)
 with open(args.keluaran, "w", encoding="utf-8", newline="\n") as f:
@@ -51,8 +52,6 @@ with open(args.keluaran, "w", encoding="utf-8", newline="\n") as f:
             "id_transaksi": f"{r.Invoice}-{i}",
             "waktu": r.InvoiceDate.strftime("%Y-%m-%dT%H:%M:%S"),
             "kategori": r.Country,
-            "stockcode": r.StockCode,
-            "kuantitas": int(r.Quantity),
             "nilai": float(r.Revenue),
         }
         f.write(json.dumps(event, ensure_ascii=False) + "\n")

@@ -1,4 +1,4 @@
-Verifikasi jalur streaming (2026-12-06 23:32:21)
+Verifikasi jalur streaming (2026-12-14 14:33:23)
 Event dikirim ke Kafka           : 200000
 Total offset di topic Kafka      : 200000
 Total event di Cassandra (SUM)   : 200000

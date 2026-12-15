@@ -7,6 +7,7 @@
 #     bash run_pipeline.sh --tanpa-streaming  # hanya jalur batch (wajib)
 #     bash run_pipeline.sh --hanya-streaming  # hanya Kafka + Spark Streaming + Cassandra
 #     bash run_pipeline.sh --event=100000     # jumlah event streaming (minimal 100000; 0 = semua)
+#     bash run_pipeline.sh --bagian=20 --jeda=3  # event dikirim 20 bagian, jeda 3 detik
 #
 # JALUR BATCH (Docker, Hadoop, Spark)
 #   - menjalankan klaster, memasukkan dataset ke HDFS
@@ -18,8 +19,10 @@
 # JALUR STREAMING (Kafka, Spark Structured Streaming, Cassandra)
 #   - menyiapkan event JSON Lines dari dataset (jobs/siapkan_event.py, butuh pandas di laptop)
 #   - membuat topic Kafka dan tabel Cassandra (cassandra/skema.cql)
-#   - mengirim event ke Kafka, lalu job streaming (jobs/streaming.py --sekali)
-#     mengagregasi per jam per negara dan menyimpan hasilnya ke Cassandra
+#   - menjalankan job streaming (jobs/streaming.py) yang TERUS BERJALAN, lalu mengirim
+#     event ke Kafka BERTAHAP (beberapa bagian dengan jeda), mengikuti panduan UAS.
+#     Job mengagregasi per menit per negara dan menyimpan hasilnya ke Cassandra
+#   - setelah semua event tercatat di Cassandra, job dihentikan
 #   - verifikasi otomatis: jumlah event Kafka = jumlah event di Cassandra
 #
 # Terakhir, grafik dibuat (visualisasi.py) jika pandas/matplotlib tersedia.
@@ -42,6 +45,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 DATASET="data/online_retail_II.csv"
 BERKAS="$(basename "$DATASET")"
 EVENT_JSONL="data/event/transaksi.jsonl"
+BAGIAN_DIR="data/event/bagian"
 HDFS_BASE="/user/hadoop"
 HDFS_RAW="${HDFS_BASE}/raw"
 HDFS_OUT="${HDFS_BASE}/output"
@@ -54,6 +58,8 @@ TIMEOUT_TUNGGU=420   # detik
 JALUR_BATCH=1
 JALUR_STREAMING=1
 JUMLAH_EVENT=200000
+BAGIAN=20
+JEDA=3
 
 bantuan() {
   cat <<'TEKS'
@@ -63,6 +69,8 @@ Penggunaan: bash run_pipeline.sh [opsi]
   --tanpa-streaming    hanya jalur batch (wajib)
   --hanya-streaming    hanya jalur streaming (Kafka + Spark Streaming + Cassandra)
   --event=N            jumlah event streaming (default 200000, minimal 100000, 0 = semua)
+  --bagian=N           event dikirim ke Kafka dalam N bagian (default 20)
+  --jeda=S             jeda antarbagian dalam detik (default 3)
   -h, --help           tampilkan bantuan ini
 TEKS
 }
@@ -72,6 +80,8 @@ for arg in "$@"; do
     --tanpa-streaming) JALUR_STREAMING=0 ;;
     --hanya-streaming) JALUR_BATCH=0 ;;
     --event=*)         JUMLAH_EVENT="${arg#--event=}" ;;
+    --bagian=*)        BAGIAN="${arg#--bagian=}" ;;
+    --jeda=*)          JEDA="${arg#--jeda=}" ;;
     -h|--help)         bantuan; exit 0 ;;
     *)                 echo "Opsi tidak dikenal: $arg" >&2; bantuan >&2; exit 1 ;;
   esac
@@ -88,6 +98,13 @@ fi
 if [ "$JUMLAH_EVENT" -ne 0 ] && [ "$JUMLAH_EVENT" -lt 100000 ]; then
   echo "--event minimal 100000 (syarat UAS), atau 0 untuk semua event." >&2
   exit 1
+fi
+
+if ! [[ "$BAGIAN" =~ ^[0-9]+$ ]] || [ "$BAGIAN" -lt 1 ]; then
+  echo "--bagian harus bilangan bulat >= 1." >&2; exit 1
+fi
+if ! [[ "$JEDA" =~ ^[0-9]+$ ]]; then
+  echo "--jeda harus bilangan bulat >= 0 (detik)." >&2; exit 1
 fi
 
 MULAI=$(date +%s)
@@ -161,7 +178,7 @@ topik_tidak_ada() {
 
 # angka_cql "<perintah CQL>" : mengambil satu nilai angka dari keluaran cqlsh
 angka_cql() {
-  cass cqlsh -e "$1" 2>/dev/null \
+  cass cqlsh --request-timeout=120 -e "$1" 2>/dev/null \
     | grep -E '^[[:space:]]*[0-9][0-9.eE+-]*[[:space:]]*$' \
     | tr -d '[:space:]' || true
 }
@@ -185,29 +202,56 @@ run_spark() {
   ok "Job Spark '${nama}' selesai"
 }
 
-# run_streaming : job Spark Structured Streaming dalam mode --sekali
-# (memproses semua event yang ada di Kafka, lalu berhenti)
-run_streaming() {
-  local status
-  set +e +o pipefail
+# Job streaming berjalan terus di latar belakang selama event dikirim bertahap.
+PID_STREAMING=""
+
+# aplikasi_streaming_terdaftar : aplikasi UAS-Streaming muncul di Spark Master
+aplikasi_streaming_terdaftar() {
+  command -v curl >/dev/null 2>&1 || return 0   # tanpa curl: lewati pengecekan
+  local json
+  json=$(curl -s --max-time 5 http://localhost:8080/json/ 2>/dev/null) || return 1
+  [[ "$json" == *"UAS-Streaming"* ]]
+}
+
+# mulai_streaming : spark-submit di latar belakang (terus berjalan)
+mulai_streaming() {
+  : > logs/streaming.log
   docker compose exec -T spark-master /opt/spark/bin/spark-submit \
       --master spark://spark-master:7077 \
       --total-executor-cores 1 --executor-memory 1g \
       --conf spark.jars.ivy=/tmp/.ivy2 \
       --conf spark.ui.showConsoleProgress=false \
       --packages "$PAKET_STREAMING" \
-      /opt/jobs/streaming.py --sekali 2>&1 \
-    | tee logs/streaming.log \
-    | grep --line-buffered -E '^\[batch |Exception|^ERROR' \
-    | tee hasil/log_streaming.txt
-  status=${PIPESTATUS[0]}
-  set -e -o pipefail
-  if [ "$status" -ne 0 ]; then
-    tail -n 40 logs/streaming.log >&2
-    gagal "Job streaming gagal (kode ${status}). Detail: logs/streaming.log"
-  fi
-  ok "Job streaming selesai"
+      /opt/jobs/streaming.py > logs/streaming.log 2>&1 &
+  PID_STREAMING=$!
 }
+
+# job_masih_hidup : klien docker compose exec belum berhenti
+job_masih_hidup() {
+  [ -n "$PID_STREAMING" ] && kill -0 "$PID_STREAMING" 2>/dev/null
+}
+
+# henti_streaming : hentikan job di container, lalu bersihkan proses latar belakang
+henti_streaming() {
+  docker compose exec -T spark-master sh -c 'pkill -f "/opt/jobs/[s]treaming.py"' >/dev/null 2>&1 || true
+  local i
+  for i in 1 2 3 4 5 6; do
+    job_masih_hidup || break
+    sleep 2
+  done
+  if job_masih_hidup; then
+    kill "$PID_STREAMING" 2>/dev/null || true
+    echo "Peringatan: jika UAS-Streaming masih RUNNING di http://localhost:8080, hentikan dengan tombol (kill)." >&2
+  fi
+  wait "$PID_STREAMING" 2>/dev/null || true
+  PID_STREAMING=""
+}
+
+# Pastikan job streaming latar belakang tidak tertinggal bila skrip dihentikan atau gagal
+bersihkan_streaming() {
+  if [ -n "${PID_STREAMING:-}" ]; then henti_streaming >/dev/null 2>&1 || true; fi
+}
+trap bersihkan_streaming EXIT
 
 # ambil_csv <folder_hdfs_di_output> <nama_file_lokal>
 ambil_csv() {
@@ -238,8 +282,6 @@ if [ "$JALUR_STREAMING" -eq 1 ]; then
   for f in jobs/siapkan_event.py jobs/streaming.py cassandra/skema.cql; do
     [ -f "$f" ] || gagal "File untuk jalur streaming tidak ditemukan: ${f}"
   done
-  grep -q -- "--sekali" jobs/streaming.py \
-    || gagal "jobs/streaming.py belum mendukung mode --sekali. Perbarui file tersebut dari repositori."
   PY=""
   for kandidat in python python3; do
     if command -v "$kandidat" >/dev/null 2>&1 \
@@ -340,8 +382,8 @@ if [ "$JALUR_STREAMING" -eq 1 ]; then
 
   info "[Streaming] Menyiapkan Cassandra dan Kafka"
   docker compose exec -T cassandra cqlsh < cassandra/skema.cql
-  cass cqlsh -e "TRUNCATE uas.ringkasan_per_jam;"
-  ok "Tabel uas.ringkasan_per_jam siap (kosong)"
+  cass cqlsh -e "TRUNCATE uas.ringkasan_per_menit;"
+  ok "Tabel uas.ringkasan_per_menit siap (kosong)"
   nn hdfs dfs -rm -r -f "${HDFS_BASE}/checkpoint/streaming" >/dev/null
   kf /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --delete --topic "$TOPIK" --if-exists >/dev/null 2>&1 || true
   tunggu "Topic lama terhapus" topik_tidak_ada
@@ -349,9 +391,39 @@ if [ "$JALUR_STREAMING" -eq 1 ]; then
       --topic "$TOPIK" --partitions 3 --replication-factor 1 --if-not-exists
   kf /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --describe --topic "$TOPIK" | head -n 1
 
-  info "[Streaming] Mengirim event ke Kafka (producer)"
-  kf /opt/kafka/bin/kafka-console-producer.sh \
-      --bootstrap-server kafka:9092 --topic "$TOPIK" < "$EVENT_JSONL"
+  info "[Streaming] Menjalankan job Spark Structured Streaming (terus berjalan)"
+  echo "(Kafka -> jendela 1 menit per negara -> Cassandra; eksekusi pertama mengunduh paket, bisa beberapa menit)"
+  mulai_streaming
+  tunggu_streaming_siap() {
+    if ! job_masih_hidup; then
+      tail -n 40 logs/streaming.log >&2
+      gagal "Job streaming berhenti sebelum siap. Detail: logs/streaming.log"
+    fi
+    aplikasi_streaming_terdaftar
+  }
+  tunggu "Aplikasi UAS-Streaming terdaftar di Spark Master" tunggu_streaming_siap
+  sleep 15   # beri waktu kueri streaming mulai membaca topic
+
+  info "[Streaming] Mengirim event ke Kafka bertahap (producer): ${BAGIAN} bagian, jeda ${JEDA} detik"
+  PER_BAGIAN=$(( (JUMLAH_EVENT_AKTUAL + BAGIAN - 1) / BAGIAN ))
+  rm -rf "$BAGIAN_DIR" && mkdir -p "$BAGIAN_DIR"
+  awk -v per="$PER_BAGIAN" -v dir="$BAGIAN_DIR" '
+    (NR - 1) % per == 0 { if (f != "") close(f); f = sprintf("%s/bagian_%03d.jsonl", dir, ++n) }
+    { print > f }
+  ' "$EVENT_JSONL"
+  JUMLAH_BAGIAN=$(ls "$BAGIAN_DIR" | wc -l | tr -d '[:space:]')
+  i=0
+  for f in "$BAGIAN_DIR"/bagian_*.jsonl; do
+    i=$((i + 1))
+    if ! job_masih_hidup; then
+      tail -n 40 logs/streaming.log >&2
+      gagal "Job streaming berhenti saat event dikirim. Detail: logs/streaming.log"
+    fi
+    kf /opt/kafka/bin/kafka-console-producer.sh \
+        --bootstrap-server kafka:9092 --topic "$TOPIK" < "$f"
+    printf '[%d/%d] %s terkirim\n' "$i" "$JUMLAH_BAGIAN" "$(basename "$f")"
+    if [ "$i" -lt "$JUMLAH_BAGIAN" ]; then sleep "$JEDA"; fi
+  done
   OFFSET_TOTAL=$(kf /opt/kafka/bin/kafka-get-offsets.sh \
       --bootstrap-server kafka:9092 --topic "$TOPIK" \
     | awk -F: '{s += $3} END {print s + 0}')
@@ -359,14 +431,31 @@ if [ "$JALUR_STREAMING" -eq 1 ]; then
     || gagal "Jumlah pesan di Kafka (${OFFSET_TOTAL}) tidak sama dengan jumlah event (${JUMLAH_EVENT_AKTUAL})."
   ok "Kafka menerima ${OFFSET_TOTAL} event"
 
-  info "[Streaming] Spark Structured Streaming: Kafka -> jendela 1 jam per negara -> Cassandra"
-  echo "(eksekusi pertama mengunduh paket Kafka dan Cassandra; bisa beberapa menit)"
-  run_streaming
+  info "[Streaming] Menunggu semua event tercatat di Cassandra"
+  detik=0
+  while true; do
+    SUM_SAAT_INI=$(angka_cql "SELECT SUM(jumlah) FROM uas.ringkasan_per_menit;")
+    echo "  event di Cassandra: ${SUM_SAAT_INI:-0} / ${JUMLAH_EVENT_AKTUAL}"
+    if [ "${SUM_SAAT_INI:-0}" = "$JUMLAH_EVENT_AKTUAL" ]; then break; fi
+    if ! job_masih_hidup; then
+      tail -n 40 logs/streaming.log >&2
+      gagal "Job streaming berhenti sebelum semua event diproses."
+    fi
+    detik=$((detik + 10))
+    if [ "$detik" -ge "$TIMEOUT_TUNGGU" ]; then
+      henti_streaming
+      gagal "Timeout: event di Cassandra (${SUM_SAAT_INI:-0}) belum sama dengan ${JUMLAH_EVENT_AKTUAL}. Lihat logs/streaming.log"
+    fi
+    sleep 10
+  done
+  henti_streaming
+  grep -E '^\[batch |Exception|^ERROR' logs/streaming.log > hasil/log_streaming.txt || true
+  ok "Job streaming dihentikan; log batch: hasil/log_streaming.txt"
 
   info "[Streaming] Verifikasi hasil di Cassandra"
-  SUM_EVENT=$(angka_cql "SELECT SUM(jumlah) FROM uas.ringkasan_per_jam;")
-  SUM_NILAI=$(angka_cql "SELECT SUM(total) FROM uas.ringkasan_per_jam;")
-  BARIS=$(angka_cql "SELECT COUNT(*) FROM uas.ringkasan_per_jam;")
+  SUM_EVENT=$(angka_cql "SELECT SUM(jumlah) FROM uas.ringkasan_per_menit;")
+  SUM_NILAI=$(angka_cql "SELECT SUM(total) FROM uas.ringkasan_per_menit;")
+  BARIS=$(angka_cql "SELECT COUNT(*) FROM uas.ringkasan_per_menit;")
   [ -n "$SUM_EVENT" ] && [ -n "$SUM_NILAI" ] || gagal "Tidak dapat membaca hasil dari Cassandra (tabel kosong?)."
 
   cat > hasil/verifikasi_streaming.txt <<EOF
@@ -388,7 +477,7 @@ EOF
   ok "Verifikasi lolos: tidak ada event yang hilang"
 
   info "[Streaming] Contoh kueri sesuai pola tabel (satu partisi)"
-  cass cqlsh -e "SELECT * FROM uas.ringkasan_per_jam WHERE kategori='United Kingdom' LIMIT 10;" \
+  cass cqlsh -e "SELECT * FROM uas.ringkasan_per_menit WHERE kategori='United Kingdom' LIMIT 10;" \
     | tee hasil/contoh_kueri_cassandra.txt
 
 fi

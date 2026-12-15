@@ -1,44 +1,39 @@
 """
-Spark Structured Streaming: Kafka -> agregasi jendela waktu 1 jam per negara -> Cassandra.
+Spark Structured Streaming: Kafka -> agregasi jendela waktu 1 menit per negara -> Cassandra.
 
-Dua mode:
-    (tanpa argumen)  terus berjalan dan memproses aliran secara berkelanjutan
-                     (demo real-time; hentikan dengan Ctrl+C)
-    --sekali         memproses semua event yang sudah ada di Kafka, lalu berhenti
-                     (dipakai oleh run_pipeline.sh agar pipeline dapat otomatis selesai)
+Job ini terus berjalan (awaitTermination) dan memproses event begitu masuk ke Kafka.
+Hentikan dengan Ctrl+C (atau lihat run_pipeline.sh, yang menghentikannya setelah
+semua event tercatat di Cassandra).
 
 Jalankan:
     docker compose exec spark-master /opt/spark/bin/spark-submit \
       --master spark://spark-master:7077 --total-executor-cores 1 --executor-memory 1g \
       --conf spark.jars.ivy=/tmp/.ivy2 \
       --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.9,com.datastax.spark:spark-cassandra-connector_2.12:3.5.1 \
-      /opt/jobs/streaming.py [--sekali]
+      /opt/jobs/streaming.py
 
 Versi paket Kafka harus sama persis dengan versi Spark (3.5.9);
 konektor Cassandra 3.5.1 adalah versi untuk Spark 3.5.
-"""
-import sys
 
+Catatan watermark: event berasal dari data historis dan diterima dari 3 partisi Kafka,
+sehingga urutan antarpartisi tidak terjamin. Watermark dibuat longgar (WATERMARK) agar
+tidak ada event yang dibuang sebagai "terlambat". Mode keluaran 'update' tetap menulis
+setiap jendela yang berubah tanpa menunggu watermark.
+"""
 from pyspark.sql import SparkSession, functions as F
-from pyspark.sql.types import (StructType, StringType, DoubleType,
-                               LongType, TimestampType)
+from pyspark.sql.types import StructType, StringType, DoubleType, TimestampType
 
 TOPIK = "transaksi"
 KEYSPACE = "uas"
-TABEL = "ringkasan_per_jam"
+TABEL = "ringkasan_per_menit"
 CHECKPOINT = "hdfs://namenode:8020/user/hadoop/checkpoint/streaming"
-
-# Mode pemicu: --sekali = proses semua data yang tersedia lalu berhenti
-TRIGGER = ({"availableNow": True} if "--sekali" in sys.argv
-           else {"processingTime": "5 seconds"})
+WATERMARK = "60 days"
 
 # Skema event JSON (satu objek per pesan Kafka)
 skema = (StructType()
          .add("id_transaksi", StringType())
          .add("waktu", TimestampType())
          .add("kategori", StringType())
-         .add("stockcode", StringType())
-         .add("kuantitas", LongType())
          .add("nilai", DoubleType()))
 
 spark = (SparkSession.builder.appName("UAS-Streaming")
@@ -60,18 +55,18 @@ event = (mentah
          .select("e.*")
          .filter(F.col("waktu").isNotNull() & F.col("kategori").isNotNull()))
 
-# 3. Agregasi berbasis jendela waktu: jumlah event dan total nilai per jam per negara
-per_jam = (event
-           .withWatermark("waktu", "2 hours")
-           .groupBy(F.window("waktu", "1 hour"), "kategori")
-           .agg(F.count("*").alias("jumlah"),
-                F.sum("nilai").alias("total"))
-           .select(F.col("window.start").alias("waktu_mulai"),
-                   "kategori", "jumlah", "total"))
+# 3. Agregasi berbasis jendela waktu: jumlah event dan total nilai per menit per negara
+per_menit = (event
+             .withWatermark("waktu", WATERMARK)
+             .groupBy(F.window("waktu", "1 minute"), "kategori")
+             .agg(F.count("*").alias("jumlah"),
+                  F.sum("nilai").alias("total"))
+             .select(F.col("window.start").alias("waktu_mulai"),
+                     "kategori", "jumlah", "total"))
 
 
 # 4. Menyimpan ke Cassandra. Baris dengan kunci sama ditimpa (upsert),
-#    sehingga jendela yang terus diperbarui tidak menimbulkan duplikat.
+#    sehingga ringkasan yang terus diperbarui tidak menimbulkan duplikat.
 def simpan_ke_cassandra(batch_df, batch_id):
     batch_df.persist()
     n = batch_df.count()
@@ -85,10 +80,10 @@ def simpan_ke_cassandra(batch_df, batch_id):
     batch_df.unpersist()
 
 
-kueri = (per_jam.writeStream
+kueri = (per_menit.writeStream
          .outputMode("update")
          .foreachBatch(simpan_ke_cassandra)
          .option("checkpointLocation", CHECKPOINT)
-         .trigger(**TRIGGER)
+         .trigger(processingTime="5 seconds")
          .start())
 kueri.awaitTermination()
